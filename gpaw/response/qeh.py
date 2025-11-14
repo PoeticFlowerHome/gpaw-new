@@ -108,14 +108,14 @@ class QEHChiCalc(ChiCalc):
             np.ndarray: array of reciprocal space vectors P_rv.
         """
         if q_max is None:
-            return np.array([0, 0, 0])
+            return np.array([[0, 0, 0]])
 
         icell_cv = self.gd.icell_cv
         G_v = icell_cv[self.qdir] * 2 * pi
         qc_max = q_max / np.linalg.norm(G_v)  # max |q| in crystal units
         nP = int(qc_max - q_c[self.qdir]) + 1
         if nP <= 0:
-            return np.array([0, 0, 0])
+            return np.array([[0, 0, 0]])
         i_r = np.arange(nP)
         P_rv = i_r[:, None] * G_v
         return P_rv
