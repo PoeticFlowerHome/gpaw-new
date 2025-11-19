@@ -25,7 +25,8 @@ class QEHChiCalc(ChiCalc):
     def __init__(self,
                  df: DielectricFunction,
                  qinf_rel: float = 1e-6,
-                 direction: str = 'x'):
+                 direction: str = 'x',
+                 gamma_tol: float = 1e-8):
 
         ''' GPAW superclass for interfacing with QEH
         building block calculations.
@@ -42,6 +43,9 @@ class QEHChiCalc(ChiCalc):
         direction : str (either 'x' or 'y')
             the direction of the q-grid in terms of
             the reciprocal lattice vectors.
+        gamma_tol: float
+            tolerance for determining whether the k-grid
+            contains Gamma
         '''
         if direction not in self.qdim:
             raise ValueError(
@@ -54,10 +58,10 @@ class QEHChiCalc(ChiCalc):
 
         self.kd = df.gs.kd
         ibzk_kc = self.kd.ibzk_kc
-        gamma_centered = np.any(np.all(ibzk_kc == 0.0, axis=1))
+        gamma_centered = np.any(np.linalg.norm(ibzk_kc, axis=1) < gamma_tol)
         if not gamma_centered:
-            raise ValueError('Only Gamma-centered \
-                k-point grids are supported')
+            raise ValueError('Only Gamma-centered '
+                             'k-point grids are supported')
         self.qdir = self.qdim[self.direction]
         self.Nk = self.kd.N_c[self.qdir]
 
@@ -147,7 +151,20 @@ class QEHChiCalc(ChiCalc):
         df = self.df
         gs = df.gs
         chi0_body = df.chi0calc.chi0_body_calc
-        info['ecut'] = chi0_body.ecut
+        ecut = chi0_body.ecut
+        if isinstance(ecut, dict):
+            ecut_xy = ecut['kwargs']['ecut_xy']
+            ecut_z = ecut['kwargs']['ecut_z']
+            ecut = {
+                'class': 'cylindrical',
+                'ecut_xy': ecut_xy,
+                'ecut_z': ecut_z}
+        else:
+            ecut = {
+                'class': 'spherical',
+                'ecut': ecut
+            }
+        info['ecut'] = ecut
         info['eta'] = chi0_body.eta
         info['truncation'] = df.truncation
         info['eshift'] = chi0_body.eshift
