@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 from ase.units import pi
-
+from typing import Any, Dict
 from gpaw.response.df import DielectricFunction
 
 try:
@@ -147,7 +147,7 @@ class QEHChiCalc(ChiCalc):
         return self.df.gs.atoms
 
     def get_calc_info(self) -> dict:
-        info = {}
+        info: Dict[str, Any] = {}
         df = self.df
         gs = df.gs
         chi0_body = df.chi0calc.chi0_body_calc
