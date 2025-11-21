@@ -149,7 +149,7 @@ class GenericUpdate(IntegralTask):
         deps2_m = deps_m - 1j * self.eta
 
         blocks1d = Blocks1D(self.blockcomm, chi0_wGG.shape[2])
-
+        n_Gm = np.ascontiguousarray(n_mG.T)
         for omega, chi0_GG in zip(wd.omega_w, chi0_wGG):
             x_m = (1 / (omega + deps1_m) - 1 / (omega - deps2_m))
             if blocks1d.blockcomm.size > 1:
@@ -157,8 +157,7 @@ class GenericUpdate(IntegralTask):
             else:
                 nx_mG = n_mG * x_m[:, np.newaxis]
 
-            mmm(1.0, np.ascontiguousarray(nx_mG.T), 'N', n_mG.conj(), 'N',
-                1.0, chi0_GG)
+            mmm(1.0, nx_mG, 'T', n_Gm, 'C', 1.0, chi0_GG)
 
 
 class Hermitian(IntegralTask):
