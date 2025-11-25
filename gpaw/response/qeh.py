@@ -146,7 +146,7 @@ class QEHChiCalc(ChiCalc):
     def get_atoms(self):
         return self.df.gs.atoms
 
-    def get_calc_info(self) -> dict:
+    def get_calc_info(self, extra_info=None) -> dict:
         info: Dict[str, Any] = {}
         df = self.df
         gs = df.gs
@@ -173,5 +173,8 @@ class QEHChiCalc(ChiCalc):
         info['nbzkpts'] = len(gs.kd.bzk_kc)
         info['kpt_info'] = str(gs.kd)
         info['unit_cell_cv'] = gs.atoms.cell
+
+        if extra_info is not None:
+            info.update(extra_info)
 
         return info
