@@ -1,6 +1,5 @@
 import json
 from collections import defaultdict
-from io import StringIO
 from pathlib import Path
 from time import time
 
@@ -133,9 +132,8 @@ def work(name: str, params: dict | None = None) -> None:
         **params)
     atoms.get_potential_energy()
 
-    output = StringIO()  # don't touch the file system
     atoms.calc = GPAW(
-        txt=output,
+        txt=f'{name}.txt',
         **params)
 
     # First step:
@@ -145,8 +143,16 @@ def work(name: str, params: dict | None = None) -> None:
     i1 = atoms.calc.dft.scf_loop.niter
 
     if abs(f1).max() < 0.0001:
-        s1 = atoms.get_stress(voigt=False)
-        atoms.set_cell(atoms.cell @ (np.eye(3) - 0.02 * s1), scale_atoms=True)
+        s = {'C2-3': -0.0014,
+             'Fe8-3M': 0.0364,
+             'Mn2O2-3M': 0.0382}.get(name)
+        if s is not None:
+            # LCAO and FD-mode does not do stress
+            stress = np.diag([s, s, s])
+        else:
+            stress = atoms.get_stress(voigt=False)
+        atoms.set_cell(atoms.cell @ (np.eye(3) - 0.02 * stress),
+                       scale_atoms=True)
     else:
         atoms.positions += 0.1 * f1
     t1 = time() - t1
@@ -163,7 +169,6 @@ def work(name: str, params: dict | None = None) -> None:
     atoms.calc.__del__()  # make sure we get timing info in log-file
 
     if world.rank == 0:
-        Path(f'{name}.txt').write_text(output.getvalue())
         Path(f'{name}.json').write_text(json.dumps([e1, t1, i1, m1,
                                                     e2, t2, i2, m2]))
 
