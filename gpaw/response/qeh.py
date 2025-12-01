@@ -129,11 +129,21 @@ class QEHChiCalc(ChiCalc):
         return r[2, 0, 0, :].copy()
 
     def get_largest_qmax(self, ecut: float):
+        """
+        Determine largest available qmax from a user-specified ecut
+
+        Parameters:
+            ecut: float [eV]
+
+        Returns:
+            qmax: float [1 / Bohr]
+        """
+        from ase.units import Hartree
         # distance between neighboring q-points
         dqc = 1 / self.Nk
         dq_v = dqc * self.gd.icell_cv[self.qdir] * 2 * pi
         dq = np.linalg.norm(dq_v)
-        qmax = np.sqrt(2 * ecut) - dq
+        qmax = np.sqrt(2 * ecut / Hartree) - dq
         return qmax
 
     def get_chi_wGG(self, qpoint: QPoint):
