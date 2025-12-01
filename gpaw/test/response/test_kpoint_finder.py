@@ -15,7 +15,7 @@ def test_kpoint_finder_rounding_stability(Nk):
 
     # generate Gamma-centered grid
     kpt_kc = monkhorst_pack((Nk, Nk, 1))
-    if not Nk % 2:
+    if not (Nk % 2):
         shift = np.array([0.5 / Nk, 0.5 / Nk, 0])
         kpt_kc += shift
     knorm_k = np.linalg.norm(kpt_kc, axis=1)
