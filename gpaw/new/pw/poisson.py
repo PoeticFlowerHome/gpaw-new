@@ -243,6 +243,245 @@ class DipoleLayerPWPoissonSolver(PoissonSolver):
         return result_g
 
 
+class FDPWsolver(PWPoissonSolver):
+    def __init__(self,
+                 pw: PWDesc,
+                 grid,
+                 dielectric,
+                 charge: float = 0.0,
+                 strength: float = 1.0,
+                 eps=1e-8,
+                 maxiter=1000,
+                 real_space_solver=None,
+                 dipolelayer: bool = True,
+                 dipcorr_style: str = 'new',
+                 zero_vacuum=True):
+        """Initialize the finite-difference Poisson solver.
+        Parameters:
+        """
+
+        super().__init__(pw, charge, strength)
+        self.dielectric = dielectric
+        self.grid = grid
+        if real_space_solver is None:
+            from gpaw.solvation.poisson import WeightedFDPoissonSolver
+            # I need to make eps 1e-9 to get convergence, equally I need
+            # to set maxcharge to 1e-5 when solving. I think they are
+            # connected
+            real_space_solver = WeightedFDPoissonSolver(eps=eps,
+                                                        maxiter=maxiter)
+
+        self.pw0 = pw.new(comm=None)
+        self.pwg0 = self.pw0
+        self.grid0 = grid.new(comm=None)
+        self.dipolelayer = dipolelayer
+        self.dipcorr_style = dipcorr_style
+        self.correction = np.nan
+        if dipolelayer:
+            self.correction = 1
+
+        if pw.comm.rank == 0:
+            self.ekin_g = self.pw0.ekin_G.copy()
+            self.ekin_g[0] = 1.0
+
+        if self.dipolelayer:
+            self.corrterm = 1
+            self.elcorr = None
+            self.last_corrterm = None
+
+        self.eps = eps
+        self.maxiter = maxiter
+
+        self.eps0_R = None
+        self.drho_g = None
+
+        self.zero_vacuum = zero_vacuum
+        self.real_space_solver = real_space_solver
+        self.real_space_solver.set_dielectric(self.dielectric)
+        self.real_space_solver.set_grid_descriptor(self.grid._gd)
+        if zero_vacuum:
+            self.drho_g = dipole_layer(grid).fft(pw=pw)
+
+    def get_description(self):
+        return 'FD Poisson Solver for PW mode'
+
+    def __str__(self) -> str:
+        txt = ('fd poissonsolver for pw mode:\n'
+               f'  ecut: {self.pw.ecut * Ha}  # eV\n'
+               f'  eps: {self.eps}\n'
+               f'  real space solver: {self.real_space_solver}\n'
+               f'  maxiter: {self.maxiter}\n')
+
+        if self.strength != 1.0:
+            txt += f'  strength: {self.strength}\n'
+        if self.charge != 0.0:
+            txt += f'  uniform background charge: {self.charge}  # electrons\n'
+        return txt
+
+    def dipole_layer_correction(self) -> float:
+        return self.correction
+
+    def modified_3d_saw_tooth(self, eps_r, idisc=None) -> np.ndarray:
+        a_z = 1.0 / eps_r.data
+        saw_tooth_z = np.add.accumulate(a_z, axis = 2)
+
+        # Move the discontinuity away from the edge
+        if idisc is None:
+            idisc = saw_tooth_z.shape[2] // 8
+        saw_tooth_z = np.roll(saw_tooth_z, idisc, axis = 2)
+
+        # Fuse the discontinuity by adding an error function ramp
+        from scipy.special import erf
+        ramp = np.zeros_like(saw_tooth_z)
+        w = 2
+
+        erf_vals = erf(np.linspace(-w, w, idisc // 2))
+        delta = (saw_tooth_z[:, :, idisc] - saw_tooth_z[:, :, idisc // 2]) / 2
+
+        ramp[:, :, idisc // 2:idisc] = erf_vals[None, None, :] * \
+                delta[:, :, None] + delta[:, :, None]
+        saw_tooth_z += ramp
+        return saw_tooth_z
+
+    def modified_saw_tooth(self, eps_r, idisc=None) -> np.ndarray:
+        a_z = 1.0 / eps_r.data.mean(axis=(0, 1))
+        saw_tooth_z = np.add.accumulate(a_z)
+
+        if idisc is None:
+            idisc = saw_tooth_z.size // 8
+
+        # Reference to the mean value to no add a net potenial
+        # I think this is not really needed
+        saw_tooth_z -= saw_tooth_z.mean()
+
+        # Move the discontinuity away from the edge
+        saw_tooth_z = np.roll(saw_tooth_z, idisc)
+
+        # Fuse the discontinuity by adding an error function ramp
+        from scipy.special import erf
+        ramp = np.zeros_like(saw_tooth_z)
+        w = 2
+        ramp[idisc // 2:idisc] = erf(np.linspace(-w, w, idisc // 2)) * \
+            (saw_tooth_z[idisc] - saw_tooth_z[idisc // 2]) / 2 + \
+            (saw_tooth_z[idisc] - saw_tooth_z[idisc // 2]) / 2
+        saw_tooth_z += ramp
+        return saw_tooth_z
+
+    def _solve(self,
+               vHt_g,
+               rhot_g) -> float:
+        rhot_r = self.grid.new(comm=self.grid.comm).empty()
+        vHt_r = self.grid.new(comm=self.grid.comm).empty()
+        rhot0_r, vHt0_r = None, None
+
+        vHt0_g = vHt_g.gather()
+        rhot0_g = rhot_g.gather()
+
+        if rhot0_g is not None:
+            rhot0_r = rhot0_g.ifft(grid=self.grid.new(comm=None))
+            vHt0_r = vHt0_g.ifft(grid=self.grid.new(comm=None))
+
+        rhot_r.scatter_from(rhot0_r)
+        vHt_r.scatter_from(vHt0_r)
+
+        # write rhot_r and vHt_r to file for debugging
+        if rhot0_r is not None and 0:
+            with open('rhot_r.out', 'w') as f:
+                d = rhot0_r.data.mean(axis=(0, 1))
+                for i, v in enumerate(d):
+                    f.writelines(f'{i} {v}\n')
+
+            with open('vHt_r.out', 'w') as f:
+                d = vHt0_r.data.mean(axis=(0, 1))
+                for i, v in enumerate(d):
+                    f.writelines(f'{i} {v}\n')
+
+            with open('eps_gradeps.out', 'w') as f:
+                d = self.dielectric.eps_gradeps[0].mean(axis=(0, 1))
+                for i, v in enumerate(d):
+                    f.writelines(f'{i} {v}\n')
+
+        # Dipole layer correction
+        if not self.dipolelayer:
+            self.real_space_solver.solve(vHt_r.data, rhot_r.data,
+                                         maxcharge=1e-5)
+        else:
+            gd = self.grid
+            slope_lim = 1e-13
+            slope = slope_lim * 10
+
+            if self.elcorr is not None:
+                vHt_r.data -= self.elcorr
+
+            self.real_space_solver.solve(vHt_r.data, rhot_r.data,
+                                         maxcharge=2e-5)
+
+            eps_r = self.grid.from_data(self.dielectric.eps_gradeps[0])
+            eps0_r = eps_r.gather(broadcast=True)
+
+            if self.dipcorr_style == 'old':
+                sawtooth_z = self.modified_saw_tooth(eps0_r)
+            else:
+                sawtooth_z = self.modified_3d_saw_tooth(eps0_r)
+
+            L = gd.cell_cv[2, 2]
+            count = 0
+            while abs(slope) > slope_lim:
+                count += 1
+                vHt_r2 = vHt_r.copy()
+                #self.correction = 2 * np.pi * dipmom * L / \
+                #self.correction = self.corrterm
+
+                elcorr0 = -2 * self.correction * sawtooth_z
+                if self.dipcorr_style == 'old':
+                    elcorr = elcorr0[gd.start_c[2]:gd.end_c[2]]
+                else:
+                    slices = tuple(slice(start, end)
+                        for start, end in zip(gd.start_c, gd.end_c))
+                    elcorr = elcorr0[slices]
+
+                vHt_r2.data += elcorr
+
+                vHt0_r = vHt_r2.gather(broadcast=True)
+                if vHt0_r is not None:
+                    vHt0_z = vHt0_r.data.mean(axis=(0,1))
+
+                    slope = (vHt0_z[-8] - vHt0_z[-3]) * gd.size_c[2] / \
+                            (gd.cell_cv[2][2] * Bohr)
+
+                    print(f'FD Poisson dipole correction iteration {count}: '
+                          f'slope = {slope}, correction = {self.correction}')
+                    if abs(slope) > slope_lim:
+                        if self.last_corrterm is None:
+                            self.last_corrterm = self.correction
+                            self.correction -= slope * 10.
+                        else:
+                            ds = (slope - self.last_slope) / \
+                                (self.correction - self.last_corrterm)
+                            con = slope - (ds * self.correction)
+                            self.last_corrterm = self.correction
+                            self.correction = -con / ds
+                        self.last_slope = slope
+                    else:
+                        vHt_r.data += elcorr
+                        self.elcorr = elcorr
+
+        vHt0_r = vHt_r.gather()
+        rhot0_r = rhot_r.gather()
+
+        if vHt0_r is not None:
+            if self.zero_vacuum:
+                vHt0_r.data -= vHt0_r.data.mean(axis=(0, 1))[-1]
+            vHt0_g = vHt0_r.fft(pw=self.pw.new(comm=None))
+            rhot0_g = rhot0_r.fft(pw=self.pw.new(comm=None))
+
+        rhot_g.scatter_from(rhot0_g)
+        vHt_g.scatter_from(vHt0_g)
+
+        epot = 0.5 * vHt_g.integrate(rhot_g)
+        return epot
+
+
 class ConjugateGradientPoissonSolver(PWPoissonSolver):
     """Poisson solver using conjugate gradient method in reciprocal space.
     """
@@ -320,6 +559,7 @@ class ConjugateGradientPoissonSolver(PWPoissonSolver):
         """
         pw = self.pw0
         grid = self.grid0
+
         G_vG = pw.G_plus_k_Gv.T
 
         ophi_G = np.zeros_like(phi_G)
@@ -335,6 +575,7 @@ class ConjugateGradientPoissonSolver(PWPoissonSolver):
                vHt_g,
                rhot_g) -> float:
         vHt_g.data[:] = 4 * np.pi * self.strength * rhot_g.data
+
         eps_R = self.grid.from_data(self.dielectric.eps_gradeps[0])
         self.eps0_R = eps_R.gather()
 
@@ -347,9 +588,12 @@ class ConjugateGradientPoissonSolver(PWPoissonSolver):
             op = LinearOperator((N, N),
                                 matvec=self.operator,
                                 dtype=complex)
+
+            # M is the preconditioner to help convergence
             M = LinearOperator((N, N),
                                matvec=lambda x: 0.5 * x / self.ekin_g,
                                dtype=complex)
+
             vHt0_g.data[:], info = cg(
                 op, vHt0_g.data, maxiter=self.maxiter, M=M, **{RTOL: self.eps})
             if info != 0:
