@@ -771,6 +771,10 @@ class ASECalculator:
         import tempfile
         from gpaw.old.calculator import GPAW as OldGPAW
         from gpaw.mpi import broadcast_string
+
+        if self._dft is None:
+            return OldGPAW(**self.params.todict(), txt=self.log.fd)
+
         if self.comm.rank == 0:
             gpw = tempfile.mkstemp(suffix='.gpw')[1]
         else:
